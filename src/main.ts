@@ -1,5 +1,6 @@
 import './style.css';
 import { icon } from './icons';
+import { awardGamePoints, mountPointsPanel } from './points';
 import {
   COLORS,
   ROUND_SECONDS,
@@ -133,6 +134,7 @@ function renderShell(): void {
     <div id="toast" class="toast" role="status"></div>
     <div id="live" class="sr-only" aria-live="polite"></div>
   `;
+  mountPointsPanel('cognitive-switch');
   app.addEventListener('click', onClick);
   app.addEventListener('change', event => {
     const select = event.target as HTMLSelectElement;
@@ -329,6 +331,7 @@ function answerQuestion(answer: string): void {
 
 function endGame(): void {
   if (!running) return;
+  awardGamePoints('cognitive-switch', String(Date.now()));
   running = false;
   locked = true;
   if (timer !== undefined) window.clearInterval(timer);
