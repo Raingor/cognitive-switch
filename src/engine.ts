@@ -29,6 +29,19 @@ export interface BestRecord extends GameSummary {
   at: string;
 }
 
+export type RoundDuration = 30 | 60;
+export function durationKey(base: string, seconds: RoundDuration): string {
+  return seconds === 60 ? base : `${base}:${seconds}`;
+}
+
+export function accuracyRecord(raw: string | null, summary: GameSummary, now = new Date()): BestRecord | null {
+  const parsed = parseBest(raw);
+  const previous = parsed && parsed.seconds === summary.seconds && parsed.answered >= 10 ? parsed : null;
+  if (summary.answered < 10) return previous;
+  if (previous && (previous.accuracy > summary.accuracy || (previous.accuracy === summary.accuracy && previous.answered >= summary.answered))) return previous;
+  return { ...summary, at: now.toISOString() };
+}
+
 export const COLORS: Record<ColorName, { label: string; hex: string }> = {
   red: { label: '橘红', hex: '#cf4d2d' },
   green: { label: '墨绿', hex: '#174a3d' },

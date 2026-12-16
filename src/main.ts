@@ -4,6 +4,8 @@ import {
   COLORS,
   ROUND_SECONDS,
   applyScore,
+  accuracyRecord,
+  durationKey,
   correctAnswer,
   createRound,
   judge,
@@ -13,6 +15,7 @@ import {
   type GameSummary,
   type Round,
   type Rule,
+  type RoundDuration,
 } from './engine';
 
 const SAVE_KEY = '{{SECRET_bvdwht6h}}';
@@ -21,7 +24,9 @@ if (!appElement) throw new Error('缺少应用挂载节点');
 const app: HTMLDivElement = appElement;
 
 let running = false;
+let duration: RoundDuration = 60;
 let timeLeft = ROUND_SECONDS;
+let endsAt = 0;
 let round: Round | null = null;
 let rule: Rule = 'color';
 let score = 0;
@@ -33,6 +38,9 @@ let questionsUntilSwitch = randomSwitchLength();
 let timer: number | undefined;
 let toastTimer: number | undefined;
 let locked = false;
+let nextQuestionTimer: number | undefined;
+const scoreKey = () => durationKey(SAVE_KEY, duration);
+const accuracyKey = () => `${scoreKey()}:accuracy`;
 
 function randomSwitchLength(): number {
   return 3 + Math.floor(Math.random() * 3);
@@ -60,7 +68,7 @@ function renderShell(): void {
             <div>
               <p class="eyebrow">小熊的颜色形状练习</p>
               <h1 id="game-title">看清规则，再按下答案</h1>
-              <p class="lede">规则会在“按颜色”和“按形状”之间切换。60 秒内尽量答对，答错会扣分。键盘可按 1、2、3、4。</p>
+              <p class="lede">规则会在“按颜色”和“按形状”之间切换。选择 30 或 60 秒练习，答错会扣分。键盘可按 1、2、3、4。</p>
             </div>
             <div class="stat-strip" aria-label="本局数据">
               <div class="stat"><span>${icon('timer')} 剩余</span><strong id="stat-time">60</strong></div>
@@ -86,6 +94,8 @@ function renderShell(): void {
 
           <div class="answer-grid" id="answer-grid" aria-label="答案选项"></div>
 
+          <label class="challenge-picker">练习时长 <select id="duration"><option value="30">30 秒短局</option><option value="60" selected>60 秒标准</option></select><span id="accuracy-record">最佳准确率：尚无记录</span></label>
+          <p class="challenge-note">时长分别记录；最佳准确率只统计完成整局且至少作答 10 题的成绩，同准确率优先作答更多。</p>
           <div class="action-row">
             <button class="primary-button" type="button" data-action="start">${icon('play')} 开始 60 秒</button>
             <button class="secondary-button" type="button" data-action="reset">${icon('reset')} 重新开始</button>
@@ -124,6 +134,12 @@ function renderShell(): void {
     <div id="live" class="sr-only" aria-live="polite"></div>
   `;
   app.addEventListener('click', onClick);
+  app.addEventListener('change', event => {
+    const select = event.target as HTMLSelectElement;
+    if (select.id !== 'duration' || running) return;
+    duration = select.value === '30' ? 30 : 60;
+    resetGame();
+  });
   document.addEventListener('keydown', onKeyDown);
   renderIdle();
 }
@@ -148,6 +164,7 @@ function onClick(event: MouseEvent): void {
 }
 
 function onKeyDown(event: KeyboardEvent): void {
+  if (event.target instanceof HTMLSelectElement) return;
   if (event.altKey || event.ctrlKey || event.metaKey) return;
   if (['1', '2', '3', '4'].includes(event.key)) {
     event.preventDefault();
@@ -174,6 +191,8 @@ function renderIdle(): void {
     </button>
   `).join('');
   document.querySelector<HTMLButtonElement>('[data-action="start"]')!.disabled = false;
+  document.querySelector<HTMLButtonElement>('[data-action="start"]')!.innerHTML = `${icon('play')} 开始 ${duration} 秒`;
+  document.querySelector<HTMLSelectElement>('#duration')!.disabled = false;
   document.querySelector<HTMLButtonElement>('[data-action="reset"]')!.disabled = true;
   document.querySelector('#feedback')!.textContent = '答对加 10 分，答错扣 4 分。';
   document.querySelector('#stimulus-caption')!.textContent = '准备好后点击开始';
@@ -184,10 +203,14 @@ function renderIdle(): void {
 }
 
 function startGame(): void {
+  if (running) return;
+  window.clearTimeout(nextQuestionTimer);
+  window.clearInterval(timer);
   closeOverlay();
   running = true;
   locked = false;
-  timeLeft = ROUND_SECONDS;
+  timeLeft = duration;
+  endsAt = performance.now() + duration * 1000;
   score = 0;
   correct = 0;
   wrong = 0;
@@ -196,14 +219,15 @@ function startGame(): void {
   questionsUntilSwitch = randomSwitchLength();
   rule = Math.random() < 0.5 ? 'color' : 'shape';
   document.querySelector<HTMLButtonElement>('[data-action="start"]')!.disabled = true;
+  document.querySelector<HTMLSelectElement>('#duration')!.disabled = true;
   document.querySelector<HTMLButtonElement>('[data-action="reset"]')!.disabled = false;
   document.querySelector('#feedback')!.textContent = '第一题来了，先看清规则。';
   nextQuestion();
   timer = window.setInterval(() => {
-    timeLeft = Math.max(0, timeLeft - 1);
+    timeLeft = Math.max(0, Math.ceil((endsAt - performance.now()) / 1000));
     updateStats();
     if (timeLeft <= 0) endGame();
-  }, 1000);
+  }, 100);
   announce('练习开始。');
 }
 
@@ -214,11 +238,17 @@ function debugEndNow(): void {
 }
 
 function resetGame(): void {
+  window.clearTimeout(nextQuestionTimer);
   if (timer !== undefined) window.clearInterval(timer);
   timer = undefined;
   running = false;
   locked = false;
   round = null;
+  timeLeft = duration;
+  score = 0;
+  correct = 0;
+  wrong = 0;
+  switches = 0;
   closeOverlay();
   renderIdle();
   showToast('已回到准备状态。');
@@ -272,6 +302,7 @@ function renderOptions(): void {
 
 function answerQuestion(answer: string): void {
   if (!running || !round || locked) return;
+  if (performance.now() >= endsAt) { timeLeft = 0; endGame(); return; }
   locked = true;
   const result = judge(answer, round);
   if (result.correct) {
@@ -293,7 +324,7 @@ function answerQuestion(answer: string): void {
   updateStats();
   updateBear(result.correct);
   announce(result.correct ? `答对，当前 ${score} 分。` : `答错，正确答案是 ${round.answer}。`);
-  window.setTimeout(nextQuestion, 420);
+  nextQuestionTimer = window.setTimeout(nextQuestion, 420);
 }
 
 function endGame(): void {
@@ -302,11 +333,15 @@ function endGame(): void {
   locked = true;
   if (timer !== undefined) window.clearInterval(timer);
   timer = undefined;
-  const summary = summarize(correct, wrong, switches, ROUND_SECONDS, score);
+  window.clearTimeout(nextQuestionTimer);
+  document.querySelector<HTMLSelectElement>('#duration')!.disabled = false;
+  const summary = summarize(correct, wrong, switches, duration, score);
   let saved = null;
   try {
-    const result = recordBest(localStorage.getItem(SAVE_KEY), summary);
-    localStorage.setItem(SAVE_KEY, result.raw);
+    const result = recordBest(localStorage.getItem(scoreKey()), summary);
+    localStorage.setItem(scoreKey(), result.raw);
+    const precise = accuracyRecord(localStorage.getItem(accuracyKey()), summary);
+    if (precise) localStorage.setItem(accuracyKey(), JSON.stringify(precise));
     saved = result.record;
   } catch {
     saved = { ...summary, at: '' };
@@ -324,16 +359,19 @@ function updateStats(): void {
   document.querySelector('#stat-correct')!.textContent = String(correct);
   document.querySelector('#switch-count')!.textContent = `${switches} 次`;
   const fill = document.querySelector<HTMLElement>('#time-fill')!;
-  fill.style.width = `${(timeLeft / ROUND_SECONDS) * 100}%`;
+  fill.style.width = `${(timeLeft / duration) * 100}%`;
   const track = document.querySelector('.progress-track')!;
   track.setAttribute('aria-valuenow', String(timeLeft));
+  track.setAttribute('aria-valuemax', String(duration));
 }
 
 function updateBest(): void {
   let text = '最佳：尚无记录';
   try {
-    const best = parseBest(localStorage.getItem(SAVE_KEY));
-    if (best) text = `最佳：${best.score} 分 · ${best.accuracy}%`;
+    const best = parseBest(localStorage.getItem(scoreKey()));
+    if (best) text = `${duration} 秒最佳：${best.score} 分 · ${best.accuracy}%`;
+    const precise = parseBest(localStorage.getItem(accuracyKey()));
+    document.querySelector('#accuracy-record')!.textContent = precise ? `${duration} 秒最佳准确率：${precise.accuracy}%（${precise.correct}/${precise.answered}）` : `${duration} 秒最佳准确率：尚无记录`;
   } catch {
     // ignored
   }
@@ -363,8 +401,8 @@ function showEnd(summary: GameSummary, best: typeof summary & { at: string }): v
       <section class="win-card" role="dialog" aria-modal="true" aria-labelledby="end-title">
         <button class="win-close" type="button" data-action="overlay-close" aria-label="关闭成绩单">${icon('close')}</button>
         <div class="win-badge">${icon('timer')}</div>
-        <p class="eyebrow">SIXTY SECONDS COMPLETE</p>
-        <h2 id="end-title">60 秒练习结束</h2>
+        <p class="eyebrow">PRACTICE COMPLETE</p>
+        <h2 id="end-title">${summary.seconds} 秒练习结束</h2>
         <p class="win-copy">小熊把刚才的颜色和形状都收进篮子。看看自己有没有跟上规则的转换。</p>
         <div class="win-grid end-grid">
           <div><span>得分</span><strong>${summary.score}</strong></div>
@@ -374,7 +412,7 @@ function showEnd(summary: GameSummary, best: typeof summary & { at: string }): v
         </div>
         <div class="win-best">${icon('spark')} 最佳成绩：${best.score} 分，正确率 ${best.accuracy}%</div>
         <div class="win-actions">
-          <button class="primary-button" type="button" data-action="overlay-replay">${icon('play')} 再来 60 秒</button>
+          <button class="primary-button" type="button" data-action="overlay-replay">${icon('play')} 再来 ${summary.seconds} 秒</button>
           <button class="secondary-button" type="button" data-action="overlay-close">看看页面</button>
         </div>
       </section>
